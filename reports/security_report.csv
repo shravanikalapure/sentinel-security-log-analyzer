@@ -1,0 +1,2 @@
+ip_address,failed_attempts,time_window_minutes,severity,detection
+203.0.113.10,4,5,HIGH,Successful login after repeated failures

@@ -1,0 +1,9 @@
+[
+    {
+        "ip_address": "203.0.113.10",
+        "failed_attempts": 4,
+        "time_window_minutes": 5,
+        "severity": "HIGH",
+        "detection": "Successful login after repeated failures"
+    }
+]

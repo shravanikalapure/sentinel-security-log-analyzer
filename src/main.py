@@ -1,4 +1,6 @@
-
+import csv
+import json
+import os
 import re
 from datetime import datetime, timedelta
 
@@ -41,46 +43,119 @@ def read_logs():
     return events
 
 
+
 def detect_brute_force(events):
-    failed_events = [
-        event for event in events
-        if event["status"] == "Failed"
-    ]
+    failed_by_ip = {}
+
+    # Group failed login attempts by IP
+    for event in events:
+        if event["status"] == "Failed":
+            ip = event["ip_address"]
+
+            if ip not in failed_by_ip:
+                failed_by_ip[ip] = []
+
+            failed_by_ip[ip].append(event)
 
     alerts = []
 
-    for event in failed_events:
-        start_time = event["timestamp"]
-        end_time = start_time + timedelta(
-            minutes=TIME_WINDOW_MINUTES
-        )
+    # Analyze each IP separately
+    for ip, failures in failed_by_ip.items():
 
-        matching_failures = [
-            item for item in failed_events
-            if item["ip_address"] == event["ip_address"]
-            and start_time <= item["timestamp"] <= end_time
-        ]
+        failures.sort(key=lambda item: item["timestamp"])
 
-        if len(matching_failures) >= FAILED_LOGIN_THRESHOLD:
-            ip = event["ip_address"]
+        best_window = None
 
-            if not any(alert["ip_address"] == ip for alert in alerts):
-                successful_after = any(
-                    item["ip_address"] == ip
-                    and item["status"] == "Accepted"
-                    and item["timestamp"] > start_time
-                    and item["timestamp"] <= end_time
-                    for item in events
-                )
+        # Examine five-minute windows
+        for i, event in enumerate(failures):
+            start_time = event["timestamp"]
+            end_time = start_time + timedelta(
+                minutes=TIME_WINDOW_MINUTES
+            )
 
-                alerts.append({
-                    "ip_address": ip,
-                    "failed_attempts": len(matching_failures),
-                    "successful_after_failures": successful_after
-                })
+            matching = [
+                item for item in failures
+                if start_time <= item["timestamp"] <= end_time
+            ]
+
+            if len(matching) >= FAILED_LOGIN_THRESHOLD:
+
+                if (
+                    best_window is None
+                    or len(matching) > best_window["failed_attempts"]
+                ):
+                    last_failure = matching[-1]["timestamp"]
+
+                    successful_after = any(
+                        item["ip_address"] == ip
+                        and item["status"] == "Accepted"
+                        and last_failure < item["timestamp"] <= end_time
+                        for item in events
+                    )
+
+                    best_window = {
+                        "ip_address": ip,
+                        "failed_attempts": len(matching),
+                        "successful_after_failures": successful_after
+                    }
+
+        if best_window:
+            alerts.append(best_window)
 
     return alerts
 
+
+def generate_reports(alerts):
+    os.makedirs("reports", exist_ok=True)
+
+    report_data = []
+
+    for alert in alerts:
+        severity = (
+            "HIGH"
+            if alert["successful_after_failures"]
+            else "MEDIUM"
+        )
+
+        detection = (
+            "Successful login after repeated failures"
+            if alert["successful_after_failures"]
+            else "Repeated failed login attempts"
+        )
+
+        report_data.append({
+            "ip_address": alert["ip_address"],
+            "failed_attempts": alert["failed_attempts"],
+            "time_window_minutes": TIME_WINDOW_MINUTES,
+            "severity": severity,
+            "detection": detection
+        })
+
+    # Generate CSV report
+    csv_file = "reports/security_report.csv"
+
+    with open(csv_file, "w", newline="") as file:
+        fieldnames = [
+            "ip_address",
+            "failed_attempts",
+            "time_window_minutes",
+            "severity",
+            "detection"
+        ]
+
+        writer = csv.DictWriter(file, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(report_data)
+
+    # Generate JSON report
+    json_file = "reports/security_report.json"
+
+    with open(json_file, "w") as file:
+        json.dump(report_data, file, indent=4)
+
+    print("\n===== REPORT GENERATION =====")
+    print(f"CSV report generated: {csv_file}")
+    print(f"JSON report generated: {json_file}")
 
 def main():
     events = read_logs()
@@ -89,6 +164,7 @@ def main():
     print(f"Total log entries parsed: {len(events)}")
 
     alerts = detect_brute_force(events)
+    generate_reports(alerts)
 
     print("\n===== TIME-BASED DETECTION RESULTS =====")
 
