@@ -1,8 +1,10 @@
 
 import re
+from datetime import datetime, timedelta
 
 LOG_FILE = "data/auth.log"
 FAILED_LOGIN_THRESHOLD = 3
+TIME_WINDOW_MINUTES = 5
 
 
 def parse_log_line(line):
@@ -11,8 +13,13 @@ def parse_log_line(line):
     match = re.search(pattern, line)
 
     if match:
+        timestamp = datetime.strptime(
+            match.group(1),
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
+
         return {
-            "timestamp": match.group(1),
+            "timestamp": timestamp,
             "status": match.group(2),
             "username": match.group(3),
             "ip_address": match.group(4)
@@ -34,49 +41,45 @@ def read_logs():
     return events
 
 
-def detect_suspicious_ips(events):
-    ip_activity = {}
+def detect_brute_force(events):
+    failed_events = [
+        event for event in events
+        if event["status"] == "Failed"
+    ]
 
-    for event in events:
-        ip = event["ip_address"]
+    alerts = []
 
-        if ip not in ip_activity:
-            ip_activity[ip] = {
-                "failed": 0,
-                "successful": 0
-            }
+    for event in failed_events:
+        start_time = event["timestamp"]
+        end_time = start_time + timedelta(
+            minutes=TIME_WINDOW_MINUTES
+        )
 
-        if event["status"] == "Failed":
-            ip_activity[ip]["failed"] += 1
-        elif event["status"] == "Accepted":
-            ip_activity[ip]["successful"] += 1
+        matching_failures = [
+            item for item in failed_events
+            if item["ip_address"] == event["ip_address"]
+            and start_time <= item["timestamp"] <= end_time
+        ]
 
-    print("\n===== SUSPICIOUS LOGIN ANALYSIS =====")
+        if len(matching_failures) >= FAILED_LOGIN_THRESHOLD:
+            ip = event["ip_address"]
 
-    alerts_found = 0
+            if not any(alert["ip_address"] == ip for alert in alerts):
+                successful_after = any(
+                    item["ip_address"] == ip
+                    and item["status"] == "Accepted"
+                    and item["timestamp"] > start_time
+                    and item["timestamp"] <= end_time
+                    for item in events
+                )
 
-    for ip, activity in ip_activity.items():
-        failed = activity["failed"]
-        successful = activity["successful"]
+                alerts.append({
+                    "ip_address": ip,
+                    "failed_attempts": len(matching_failures),
+                    "successful_after_failures": successful_after
+                })
 
-        if failed >= FAILED_LOGIN_THRESHOLD:
-            alerts_found += 1
-
-            print(f"\nSuspicious IP: {ip}")
-            print(f"Failed attempts: {failed}")
-            print(f"Successful logins: {successful}")
-
-            if successful > 0:
-                print("Severity: HIGH")
-                print("Alert: Successful login after repeated failures")
-            else:
-                print("Severity: MEDIUM")
-                print("Alert: Repeated failed login attempts")
-
-    if alerts_found == 0:
-        print("No suspicious activity detected.")
-
-    print(f"\nTotal suspicious IPs: {alerts_found}")
+    return alerts
 
 
 def main():
@@ -85,7 +88,22 @@ def main():
     print("\n===== SENTINEL SECURITY LOG ANALYZER =====")
     print(f"Total log entries parsed: {len(events)}")
 
-    detect_suspicious_ips(events)
+    alerts = detect_brute_force(events)
+
+    print("\n===== TIME-BASED DETECTION RESULTS =====")
+
+    for alert in alerts:
+        print(f"\nSuspicious IP: {alert['ip_address']}")
+        print(f"Failed attempts within window: {alert['failed_attempts']}")
+
+        if alert["successful_after_failures"]:
+            print("Severity: HIGH")
+            print("Alert: Successful login after repeated failures")
+        else:
+            print("Severity: MEDIUM")
+            print("Alert: Repeated failed login attempts")
+
+    print(f"\nTotal alerts: {len(alerts)}")
 
 
 if __name__ == "__main__":
